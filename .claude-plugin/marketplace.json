@@ -1,0 +1,11 @@
+{
+  "name": "claude-glossary",
+  "owner": { "name": "FaberMasterz" },
+  "plugins": [
+    {
+      "name": "glossary",
+      "source": "./",
+      "description": "Highlights the terms you might not know in Claude's replies and shows a short definition when you hover them"
+    }
+  ]
+}
