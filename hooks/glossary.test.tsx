@@ -8,6 +8,9 @@ const REPLY = [
   '- a point with `code ⟦no|stays as written⟧`',
   '- another with ⟦latency|The delay between a request and its answer.⟧',
   '',
+  // Terms far along a long line, so their cards open leftwards.
+  'A long line that pushes the terms towards the right edge of the reply to try the card that opens leftwards: ⟦CDN|A network of servers around the world that keep copies of a site’s files.⟧ and then ⟦DNS|Turns site names into numeric addresses.⟧.',
+  '',
   '```js',
   'const x = 1',
   '```',

@@ -432,9 +432,52 @@ export const register: Register = on => {
     const base = `g${hash(e.requestId)}`
     let n = 0
     const columns = Math.max(20, e.viewport?.columns ?? 80)
+    // The room a row of the reply has, in cells. The terminal's are exact; the
+    // desktop app's reply is narrower than its viewport and its font is not
+    // monospace, so there it is a guess.
+    const baseRoom = e.surface === 'terminal' ? columns - 1 : Math.floor(columns * 0.9)
 
-    // One piece of a word: plain text, or a term with its floating card.
-    const drawPiece = (p: Piece, style: LineStyle, column: number) => {
+    // Lays words of the given widths into rows of `room` cells, one cell
+    // apart, as a wrapping row of words does: where each starts, and the rows.
+    const wrap = (widths: number[], room: number, start = 0) => {
+      let x = start
+      let y = 0
+      const places = widths.map(w => {
+        if (x > 0 && x + w > room) {
+          x = 0
+          y += 1
+        }
+        const place = { x, y }
+        x += w + 1
+        return place
+      })
+
+      return { places, rows: y + 1 }
+    }
+    const rowsOf = (line: string, room: number) =>
+      wrap(
+        stripMarkers(line)
+          .split(/\s+/)
+          .filter(Boolean)
+          .map(w => w.length),
+        Math.max(20, room),
+      ).rows
+
+    // How many empty rows the reply needs at its end, for a card that fits
+    // neither above nor below its term.
+    let rowsAtEnd = 0
+
+    // One piece of a word: plain text, or a term with its floating card. `x` is
+    // the term's guessed column in its row, `room` the row's guessed room, and
+    // `above` and `below` the reply's rows above and below the term's row.
+    const drawPiece = (
+      p: Piece,
+      style: LineStyle,
+      x: number,
+      room: number,
+      above: number,
+      below: number,
+    ) => {
       if (p.kind === 'text') {
         return (
           <Text
@@ -452,13 +495,23 @@ export const register: Register = on => {
       }
 
       const scope = `${base}-${n++}`
-      const width = Math.min(
-        CARD_WIDTH,
-        columns - 2,
-        Math.max(p.term.length, p.definition.length) + 4,
-      )
-      // Keep the card inside the reply: shift it left near the right edge.
-      const shift = -Math.max(0, (column % columns) + width - columns)
+      const width = Math.min(CARD_WIDTH, room - 2, Math.max(p.term.length, p.definition.length) + 4)
+      // The card opens rightwards from the term where it fits, else leftwards
+      // from the term's end, else from the start of the row.
+      const side: { left?: number; right?: number; alignItems: 'flex-start' | 'flex-end' } =
+        x + width <= room
+          ? { left: 0, alignItems: 'flex-start' }
+          : x + p.term.length >= width
+            ? { right: 0, alignItems: 'flex-end' }
+            : { left: -x, alignItems: 'flex-start' }
+      // A reply clips what is drawn past its edges: the card opens above the
+      // term where the rows above hold it, else below, the reply growing at
+      // its end where even those rows are too few.
+      const height = 3 + Math.ceil(p.definition.length / Math.max(1, width - 4))
+      const isAbove = above >= height
+      if (!isAbove && below < height) {
+        rowsAtEnd = Math.max(rowsAtEnd, height - below)
+      }
 
       return (
         <Box flexDirection="row">
@@ -469,89 +522,107 @@ export const register: Register = on => {
           >
             {p.term}
           </Text>
+          {/* The desktop app holds an absolute Box to the width of the word it
+              hangs from, so this one only places the card: the card inside has
+              a fixed width of its own and spills past it. */}
           <Box
             position="absolute"
-            bottom={1}
-            left={shift}
-            width={width}
+            {...(isAbove ? { bottom: 1 } : { top: 1 })}
+            {...side}
             display="none"
             hover={{ scope, display: 'flex' }}
             flexDirection="column"
-            borderStyle="round"
-            borderColor={CARD_ACCENT}
-            backgroundColor={CARD_BACKGROUND}
-            paddingX={1}
           >
-            <Text color={CARD_ACCENT} weight="bold">
-              {p.term}
-            </Text>
-            <Text color={CARD_TEXT}>{p.definition}</Text>
+            <Box
+              width={width}
+              minWidth={width}
+              flexShrink={0}
+              flexDirection="column"
+              borderStyle="round"
+              borderColor={CARD_ACCENT}
+              backgroundColor={CARD_BACKGROUND}
+              paddingX={1}
+            >
+              <Text color={CARD_ACCENT} weight="bold">
+                {p.term}
+              </Text>
+              <Text color={CARD_TEXT} wrap="wrap">
+                {p.definition}
+              </Text>
+            </Box>
           </Box>
         </Box>
       )
     }
 
-    // A line with terms is a row of words that wraps by itself, so each term
-    // is its own anchor and its card floats right above it, moving nothing.
-    const drawLine = (line: string) => {
-      let body = line
-      let prefix = ''
-      let indent = 0
+    // A line of markdown, split into its prefix, its body and its look.
+    const readLine = (line: string) => {
       const style: LineStyle = { isHeading: false, isQuote: false }
-
-      const heading = /^(#{1,6})\s+(.*)$/.exec(body)
-      const item = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/.exec(body)
-      const quote = /^>\s?(.*)$/.exec(body)
+      const heading = /^(#{1,6})\s+(.*)$/.exec(line)
+      const item = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/.exec(line)
+      const quote = /^>\s?(.*)$/.exec(line)
       if (heading) {
-        body = heading[2] ?? ''
         style.isHeading = true
-      } else if (item) {
-        indent = Math.min((item[1] ?? '').length, 8)
-        prefix = /\d/.test(item[2] ?? '') ? (item[2] ?? '') : '•'
-        body = item[3] ?? ''
-      } else if (quote) {
-        body = quote[1] ?? ''
-        prefix = '│'
-        style.isQuote = true
+        return { body: heading[2] ?? '', prefix: '', indent: 0, style }
       }
+      if (item) {
+        return {
+          body: item[3] ?? '',
+          prefix: /\d/.test(item[2] ?? '') ? (item[2] ?? '') : '•',
+          indent: Math.min((item[1] ?? '').length, 8),
+          style,
+        }
+      }
+      if (quote) {
+        style.isQuote = true
+        return { body: quote[1] ?? '', prefix: '│', indent: 0, style }
+      }
+      return { body: line, prefix: '', indent: 0, style }
+    }
 
-      const words: { pieces: Piece[]; start: number }[] = []
+    // A line with terms is a row of words that wraps by itself, so each term
+    // is its own anchor and its card floats right above or below it, moving
+    // nothing. `before` is the reply's rows above the line, `total` all of them.
+    const drawLine = (line: string, before: number, total: number) => {
+      const { body, prefix, indent, style } = readLine(line)
+
+      const words: Piece[][] = []
       let current: Piece[] = []
-      let pos = indent + (prefix ? prefix.length + 1 : 0)
-      let start = pos
-      const flush = () => {
-        if (current.length > 0) words.push({ pieces: current, start })
+      const close = () => {
+        if (current.length > 0) words.push(current)
         current = []
       }
       for (const p of inlinePieces(body)) {
         if (p.kind === 'term') {
-          if (current.length === 0) start = pos
           current.push(p)
-          pos += p.term.length
           continue
         }
         for (const part of p.s.split(/(\s+)/)) {
           if (!part) continue
           if (/^\s+$/.test(part)) {
-            flush()
-            pos += part.length
+            close()
             continue
           }
-          if (current.length === 0) start = pos
           current.push({ ...p, s: part })
-          pos += part.length
         }
       }
-      flush()
+      close()
+
+      const room = Math.max(20, baseRoom - indent)
+      const length = (p: Piece) => (p.kind === 'text' ? p.s.length : p.term.length)
+      const widths = words.map(word => word.reduce((sum, p) => sum + length(p), 0))
+      const { places } = wrap(widths, room, prefix ? prefix.length + 1 : 0)
 
       return (
         <Box flexDirection="row" flexWrap="wrap" columnGap={1} paddingLeft={indent}>
           {prefix ? <Text dimColor={style.isQuote}>{prefix}</Text> : null}
-          {words.map(word => {
-            let column = word.start
-            const drawn = word.pieces.map(p => {
-              const piece = drawPiece(p, style, column)
-              column += p.kind === 'text' ? p.s.length : p.term.length
+          {words.map((word, i) => {
+            const place = places[i] ?? { x: 0, y: 0 }
+            const above = before + place.y
+            let column = place.x
+            const drawn = word.map(p => {
+              const piece = drawPiece(p, style, column, room, above, total - above - 1)
+              column += length(p)
               return piece
             })
 
@@ -561,16 +632,39 @@ export const register: Register = on => {
       )
     }
 
-    const drawnBlocks = blocks(text).map(b =>
-      b.kind === 'markdown' ? (
-        <Markdown text={b.text} />
-      ) : (
-        <Box flexDirection="column">{b.lines.map(drawLine)}</Box>
-      ),
+    // The rows each block takes, to know what lies above and below a term.
+    const allBlocks = blocks(text)
+    const blockRows = allBlocks.map(b =>
+      b.kind === 'markdown'
+        ? b.text.split('\n').reduce((sum, r) => sum + rowsOf(r, baseRoom), 0)
+        : b.lines.reduce((sum, r) => {
+            const { body, indent } = readLine(r)
+            return sum + rowsOf(body, baseRoom - indent)
+          }, 0),
     )
+    // Blocks are one row apart.
+    const total = blockRows.reduce((sum, r) => sum + r, 0) + allBlocks.length - 1
+    let row = 0
+
+    const drawnBlocks = allBlocks.map((b, i) => {
+      const start = row
+      row += (blockRows[i] ?? 1) + 1
+      if (b.kind === 'markdown') {
+        return <Markdown text={b.text} />
+      }
+      let before = start
+      const lines = b.lines.map(r => {
+        const drawn = drawLine(r, before, total)
+        const { body, indent } = readLine(r)
+        before += rowsOf(body, baseRoom - indent)
+        return drawn
+      })
+
+      return <Box flexDirection="column">{lines}</Box>
+    })
 
     return (
-      <Box flexDirection="column" gap={1}>
+      <Box flexDirection="column" gap={1} paddingBottom={rowsAtEnd}>
         {drawnBlocks}
       </Box>
     )

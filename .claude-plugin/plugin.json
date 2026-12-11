@@ -1,6 +1,6 @@
 {
   "name": "glossary",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Highlights the terms you might not know in Claude's replies and shows a short definition when you hover them",
   "author": { "name": "FaberMasterz" },
   "license": "MIT",
